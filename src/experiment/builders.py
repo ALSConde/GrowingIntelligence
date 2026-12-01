@@ -169,12 +169,17 @@ def build_model(args, benchmark):
     if args.arch in MLP_ARCHS:
         from models.Model_EMLP import ExpandableMLP
 
-        return ExpandableMLP(
+        model = ExpandableMLP(
             width_mult=args.width_mult,
             attention=args.arch.endswith("_att"),
             d_att=args.d_att,
             mem_size=args.att_mem,
+            mem_mode=args.mem_mode,
+            mem_gain=args.att_mem_gain,
+            emb_dim=args.emb_dim,
         )
+        model.report_head = args.classifier
+        return model
     if args.arch in RES_ARCHS:
         from models.Model_RCNN import ResExpandableCNN
 
@@ -269,7 +274,9 @@ def build_plugins(args, model, device, n_classes):
             decay_plugin.attach(plugins[0])
         plugins.append(decay_plugin)
 
-    if args.strategy not in DER_FAMILY and args.arch in RES_ARCHS:
+    if args.strategy not in DER_FAMILY and (
+        args.arch in RES_ARCHS or args.arch in MLP_ARCHS
+    ):
         if args.emb_dim > 0:
             from plugins.PrototypePlugin import PrototypePlugin
 

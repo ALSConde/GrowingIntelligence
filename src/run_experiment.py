@@ -33,6 +33,8 @@ import time
 import numpy as np
 import torch
 
+CODE_VERSION = "2026-12-01 mlp-prototipos+slots"  # gravada em cada resultado (config.code_version)
+
 from experiment.builders import (
     DER_FAMILY,
     MEMORY_FREE,
@@ -110,19 +112,16 @@ def resolve_args(args, arch_given):
     v2 = args.recipe == "v2"
     is_der = args.strategy in DER_FAMILY
     is_res = (not is_der) and args.arch in RES_ARCHS
-    att = is_res and args.arch.endswith("_att")
+    is_mlp = (not is_der) and args.arch in MLP_ARCHS
+    att = (is_res or is_mlp) and args.arch.endswith("_att")
     recipe = {
         "lr_schedule": "cosine" if v2 else "const",
         "weight_decay": 0.01 if v2 else 0.0,
         "label_smoothing": 0.0,
         # partes de arquitetura: só onde existem
-        "pool": (
-            "gap"
-            if (v2 and (is_res or (is_der and args.backbone == "res")))
-            else "flatten"
-        ),
-        "emb_dim": 128 if (v2 and is_res) else 0,
-        "classifier": "ncm" if (v2 and is_res) else "linear",
+        "pool": "gap" if (v2 and (is_res or (is_der and args.backbone == "res"))) else "flatten",
+        "emb_dim": 128 if (v2 and (is_res or is_mlp)) else 0,
+        "classifier": "ncm" if (v2 and (is_res or is_mlp)) else "linear",
         "mem_mode": "slots" if (v2 and att) else "append",
         "mem_guard": "both" if (v2 and att and args.strategy != "joint") else "none",
     }
@@ -132,21 +131,13 @@ def resolve_args(args, arch_given):
     if args.num_workers is None:
         args.num_workers = 4 if (v2 and not args.smoke) else 0
     if args.pool == "gap" and not (is_res or (is_der and args.backbone == "res")):
-        raise SystemExit(
-            "--pool gap vale para as arquiteturas residuais (rcnn/rwe...) e DER res"
-        )
-    if args.emb_dim > 0 and not is_res:
-        raise SystemExit(
-            "--emb_dim > 0 vale só para as arquiteturas residuais (rcnn/rwe...)"
-        )
+        raise SystemExit("--pool gap vale para as arquiteturas residuais (rcnn/rwe...) e DER res")
+    if args.emb_dim > 0 and not (is_res or is_mlp):
+        raise SystemExit("--emb_dim > 0 vale só para as arquiteturas rcnn/rwe (CNN) e mlp/mwe (MLP)")
     if args.classifier == "ncm" and args.emb_dim <= 0:
-        raise SystemExit(
-            "--classifier ncm exige --emb_dim > 0 (os protótipos vivem no embedding)"
-        )
+        raise SystemExit("--classifier ncm exige --emb_dim > 0 (os protótipos vivem no embedding)")
     if args.mem_mode == "slots" and not att:
-        raise SystemExit(
-            "--mem_mode slots vale só para arquiteturas residuais com atenção (*_att)"
-        )
+        raise SystemExit("--mem_mode slots vale só para arquiteturas com atenção (*_att)")
     if args.mem_guard != "none" and args.mem_mode != "slots":
         raise SystemExit("--mem_guard exige --mem_mode slots")
     if args.strategy in DER_FAMILY and arch_given:
@@ -265,8 +256,8 @@ def get_args(argv=None):
         "estatísticas dos WDLayer (ver README)",
     )
     # estratégias do artigo
-    p.add_argument("--ewc_lambda", type=float, default=1e3)
-    p.add_argument("--si_lambda", type=float, default=1e3)
+    p.add_argument("--ewc_lambda", type=float, default=1e9)
+    p.add_argument("--si_lambda", type=float, default=1e9)
     p.add_argument("--lwf_beta", type=float, default=1.0)
     p.add_argument("--temperature", type=float, default=2.0)
     p.add_argument("--mem_per_class", type=int, default=100)
@@ -360,9 +351,7 @@ def get_args(argv=None):
         action="store_true",
         help="não agrega ao fim (usado pelos processos paralelos do run_matrix --parallel)",
     )
-    p.add_argument(
-        "--tag_suffix", default="", help="sufixo livre no nome da pasta de resultados"
-    )
+    p.add_argument("--tag_suffix", default="", help="sufixo livre no nome da pasta de resultados")
     p.add_argument("--lr_schedule", choices=["const", "cosine"], default=None)
     p.add_argument("--warmup_epochs", type=float, default=0.0)
     p.add_argument("--weight_decay", type=float, default=None, help="AdamW se > 0")
@@ -377,7 +366,7 @@ def get_args(argv=None):
         "--emb_dim",
         type=int,
         default=None,
-        help="largura fixa do embedding antes do classificador (0 = sem; só arquiteturas rwe/rcnn)",
+        help="largura fixa do embedding antes do classificador (0 = sem; arquiteturas rcnn/rwe e mlp/mwe)",
     )
     p.add_argument(
         "--classifier",
@@ -385,9 +374,7 @@ def get_args(argv=None):
         default=None,
         help="cabeça reportada como principal; as duas são sempre registradas quando há embedding",
     )
-    p.add_argument(
-        "--no_proto_sdc", action="store_true", help="sem compensação de deriva"
-    )
+    p.add_argument("--no_proto_sdc", action="store_true", help="sem compensação de deriva")
     p.add_argument("--proto_sigma", type=float, default=0.3)
     p.add_argument(
         "--mem_mode",
@@ -518,6 +505,7 @@ def run_seed(args, seed, device):
     return {
         "config": {
             **vars(args),
+            "code_version": CODE_VERSION,
             "seed": seed,
             "tag": method_tag(args),
             "n_classes": n_classes,
@@ -532,27 +520,36 @@ def run_seed(args, seed, device):
         "lr_decay_log": lr_decay_log,
         "der_loss_log": getattr(strategy, "loss_log", None),
         "proto_log": next(
-            (
-                p.history
-                for p in strategy.plugins
-                if type(p).__name__ == "PrototypePlugin"
-            ),
-            None,
+            (p.history for p in strategy.plugins if type(p).__name__ == "PrototypePlugin"), None
         ),
         "mem_guard_log": next(
-            (
-                p.history
-                for p in strategy.plugins
-                if type(p).__name__ == "MemoryGuardPlugin"
-            ),
-            None,
+            (p.history for p in strategy.plugins if type(p).__name__ == "MemoryGuardPlugin"), None
         ),
         "summary": summary,
         "total_seconds": time.time() - t_start,
     }
 
 
+# chaves que não mudam o resultado (ou que mudam só o fluxo de augmentation/ambiente)
+_IGNORE_CFG = {
+    "seed", "seeds", "out_dir", "quiet", "device", "num_workers", "no_resume",
+    "no_aggregate", "tag_suffix", "code_version", "eval_every",
+}
+
+
+def _config_diff(stored, args):
+    """Diferenças entre a configuração gravada num resultado e a atual (só chaves em comum)."""
+    diff = {}
+    for k, v in vars(args).items():
+        if k in _IGNORE_CFG or k not in stored:
+            continue
+        if stored[k] != v:
+            diff[k] = (stored[k], v)
+    return diff
+
+
 def main(argv=None):
+    print(f"[run] versão do código: {CODE_VERSION}")
     args = get_args(argv)
     args = resolve_args(args, arch_given=args.arch is not None)
     if args.prune and args.strategy not in DER_FAMILY:
@@ -571,17 +568,27 @@ def main(argv=None):
     for seed in args.seeds:
         path = os.path.join(out_dir, f"seed{seed}.json")
         if os.path.exists(path) and not args.no_resume:
+            try:
+                with open(path) as f:
+                    old_cfg = json.load(f)["config"]
+                diff = _config_diff(old_cfg, args)
+            except Exception:
+                diff = {"<arquivo ilegível>": ("?", "?")}
+            if not diff:
+                print(
+                    f"[run] seed {seed} já existe em {path}; pulando (use --no_resume para refazer)"
+                )
+                continue
+            shown = ", ".join(f"{k}: {a!r} -> {b!r}" for k, (a, b) in list(diff.items())[:8])
             print(
-                f"[run] seed {seed} já existe em {path}; pulando (use --no_resume para refazer)"
+                f"[run] AVISO: {path} foi gerado com outra configuração ({shown}); "
+                "refazendo a seed em vez de reaproveitar"
             )
-            continue
         print(
             f"\n===== {args.dataset} | {tag} | seed {seed} | dispositivo {device} ====="
         )
         result = run_seed(args, seed, device)
-        tmp = (
-            path + f".tmp{os.getpid()}"
-        )  # escrita atômica: outro processo nunca lê JSON pela metade
+        tmp = path + f".tmp{os.getpid()}"  # escrita atômica: outro processo nunca lê JSON pela metade
         with open(tmp, "w") as f:
             json.dump(result, f)
         os.replace(tmp, path)

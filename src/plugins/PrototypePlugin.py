@@ -60,9 +60,7 @@ class PrototypePlugin(SupervisedPlugin):
         dev = model.proto.device
         new_classes = torch.unique(y)
         old_valid = model.proto_valid.clone()
-        old_valid[new_classes.to(dev)] = (
-            False 
-        )
+        old_valid[new_classes.to(dev)] = False
 
         shift = 0.0
         if self._eb is not None and bool(old_valid.any()):

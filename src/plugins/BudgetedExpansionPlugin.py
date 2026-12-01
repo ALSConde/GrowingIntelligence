@@ -39,9 +39,7 @@ class BudgetedExpansionPlugin(SupervisedPlugin):
         self.device = torch.device(device)
         self.verbose = verbose
         self.history = []
-        self.listeners = (
-            []
-        )
+        self.listeners = []
         self._p0 = None
         self._w0 = None
 

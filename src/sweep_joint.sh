@@ -12,17 +12,21 @@ else
 fi
 run() {  # nome, args...
   name=$1; shift
-  python src/run_experiment.py --dataset $DATASET --arch $ARCH --strategy joint --seeds $SEEDS \
+  python run_experiment.py --dataset $DATASET --arch $ARCH --strategy joint --seeds $SEEDS \
       --quiet --out_dir $OUT/$name "$@" $SWEEP_EXTRA || exit 1
 }
 if [ "$DATASET" = "mnist" ]; then
-  # no MLP a receita v2 se resume a cosseno + AdamW (GAP, embedding e slots são da CNN residual)
+  # no MLP a receita v2 = cosseno + AdamW + atenção de slots + embedding fixo de 128 (protótipos); GAP é só da CNN
   run 0_legacy            --recipe legacy
   run 1_cosine            --recipe legacy --lr_schedule cosine
   run 2_v2                --recipe v2
   run 3_v2_30ep           --recipe v2 --epochs 30
   run 4_v2_30ep_wide      --recipe v2 --epochs 30 --width_mult 1.5
   run 5_v2_30ep_ls        --recipe v2 --epochs 30 --label_smoothing 0.1
+  # controles: atenção legada (chaves da memória cruas; instável no MLP) e MLP sem atenção
+  run 6_v2_append         --recipe v2 --mem_mode append --mem_guard none
+  run 7_v2_sem_atencao    --recipe v2 --arch mlp
+  run 8_v2_sem_embedding  --recipe v2 --emb_dim 0 --classifier linear
 else
   run 0_legacy            --recipe legacy
   run 1_cosine            --recipe legacy --lr_schedule cosine
