@@ -10,6 +10,7 @@ ou apenas de ter mais parâmetros.
 Receita v2 (pooling global + embedding fixo): informe a mesma arquitetura do método com expansão,
 senão a contagem de parâmetros do baseline de largura fixa sai errada:
     python match_width.py --results results/cifar100/rwe_att_lwf_v2 --family rcnn_att --pool gap --emb_dim 128
+    python match_width.py --results results/mnist/mwe_att_lwf_v2 --family mlp_att --n_classes 10 --emb_dim 128   # MNIST v2
 """
 
 import argparse
@@ -24,15 +25,20 @@ FAMILIES = {
     "ecnn_att": lambda m, **kw: ExpandableCNNAttention(width_mult=m),
     "rcnn": lambda m, **kw: ResExpandableCNN(width_mult=m, **kw),
     "rcnn_att": lambda m, **kw: ResExpandableCNN(width_mult=m, attention=True, **kw),
-    "mlp": lambda m, **kw: ExpandableMLP(width_mult=m),
-    "mlp_att": lambda m, **kw: ExpandableMLP(width_mult=m, attention=True),
+    "mlp": lambda m, **kw: ExpandableMLP(width_mult=m, **kw),
+    "mlp_att": lambda m, **kw: ExpandableMLP(width_mult=m, attention=True, **kw),
 }
 
 
 def total_params(mult, n_classes=100, family="ecnn", pool="flatten", emb_dim=0):
-    kw = {"pool": pool, "emb_dim": emb_dim} if family.startswith("rcnn") else {}
+    if family.startswith("rcnn"):
+        kw = {"pool": pool, "emb_dim": emb_dim}
+    elif family.startswith("mlp"):
+        kw = {"emb_dim": emb_dim}  # o MLP não tem pooling
+    else:
+        kw = {}
     m = FAMILIES[family](mult, **kw)
-    head_in = emb_dim if (emb_dim > 0 and family.startswith("rcnn")) else m.widths[-1]
+    head_in = emb_dim if (emb_dim > 0 and family.startswith(("rcnn", "mlp"))) else m.widths[-1]
     # extractor_params inclui a camada de embedding; o classificador lê o embedding
     return m.extractor_params() + head_in * n_classes + n_classes
 
