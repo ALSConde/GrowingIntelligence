@@ -3,7 +3,7 @@
 #   bash run_all_v2.sh              -> todos os estágios, em ordem
 #   bash run_all_v2.sh we fixed     -> só os estágios listados
 # Variáveis de ambiente:
-#   DATASET=mnist         Split MNIST (MLP) em vez de CIFAR-100; os estágios abl_guard/abl_proto não se aplicam
+#   DATASET=mnist         Split MNIST (MLP) em vez de CIFAR-100; mesmos estágios (inclusive abl_guard/abl_proto)
 #   EXTRA="--epochs 60 --width_mult 1.5"   flags para TODOS os runs (o que o sweep do joint decidir);
 #                         as flags de cada estágio (ex.: a largura do `matched`) têm prioridade
 #   PAR=4                 execuções simultâneas na mesma GPU (cada uma = 1 seed de 1 configuração)
@@ -12,14 +12,14 @@
 #   SMOKE=1               dados sintéticos (teste do fluxo; pastas terminam em _smoke)
 # Estágios: we fixed matched joint der orth abl_lr abl_guard abl_proto
 DATASET=${DATASET:-cifar100}   # cifar100 | mnist
-if [ "$DATASET" = "mnist" ]; then       # Split MNIST: só MLP (as partes CNN/embedding/memória de slots não existem)
+if [ "$DATASET" = "mnist" ]; then       # Split MNIST: só MLP (embedding, protótipos e slots valem; GAP não)
   A_WE="mwe mwe_att"; A_FIX="mlp mlp_att"; WE_PLAIN=mwe; WE_ATT=mwe_att; FAM_PLAIN=mlp; FAM_ATT=mlp_att
-  NCLS=10; DER_BB="--backbone mlp"; MATCH_ARCH_FLAGS=""
+  NCLS=10; DER_BB="--backbone mlp"; MATCH_ARCH_FLAGS="--emb_dim 128"
 else
   A_WE="rwe rwe_att"; A_FIX="rcnn rcnn_att"; WE_PLAIN=rwe; WE_ATT=rwe_att; FAM_PLAIN=rcnn; FAM_ATT=rcnn_att
   NCLS=100; DER_BB="--backbone res"; MATCH_ARCH_FLAGS="--pool gap --emb_dim 128"
 fi
-STRATS=${STRATS:-"naive ewc si lwf lwm er agem"}   # pode ser restringido, ex.: STRATS="lwf"
+STRATS=${STRATS:-"naive ewc si lwf er agem"}   # pode ser restringido, ex.: STRATS="lwf"
 EXTRA=${EXTRA:-""}
 SFX=""
 if [ -n "$SMOKE" ]; then EXTRA="$EXTRA --smoke"; SFX="_smoke"; fi
@@ -69,7 +69,6 @@ stage_abl_lr() {   # decaimento de LR por geração + controle sem expansão (po
   done
 }
 stage_abl_guard() {  # proteção da memória de slots
-  if [ "$DATASET" = "mnist" ]; then echo "(não se aplica ao MNIST: a memória de slots é só das arquiteturas residuais)"; return; fi
   for g in none importance projection; do
     matrix --archs rwe_att --strategies lwf er --mem_guard $g --tag_suffix _guard$g
   done
@@ -77,7 +76,6 @@ stage_abl_guard() {  # proteção da memória de slots
   matrix --archs rwe_att --strategies lwf er --mem_mode append --mem_guard none --tag_suffix _append
 }
 stage_abl_proto() {  # protótipos sem compensação de deriva (as duas cabeças já saem em todo run)
-  if [ "$DATASET" = "mnist" ]; then echo "(não se aplica ao MNIST: o classificador de protótipos é só das arquiteturas residuais)"; return; fi
   matrix --archs rwe_att --strategies naive lwf er --no_proto_sdc --tag_suffix _nosdc
 }
 

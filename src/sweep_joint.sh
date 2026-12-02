@@ -12,7 +12,7 @@ else
 fi
 run() {  # nome, args...
   name=$1; shift
-  python run_experiment.py --dataset $DATASET --arch $ARCH --strategy joint --seeds $SEEDS \
+  python src/run_experiment.py --dataset $DATASET --arch $ARCH --strategy joint --seeds $SEEDS \
       --quiet --out_dir $OUT/$name "$@" $SWEEP_EXTRA || exit 1
 }
 if [ "$DATASET" = "mnist" ]; then

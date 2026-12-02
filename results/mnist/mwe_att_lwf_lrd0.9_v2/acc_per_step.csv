@@ -1,0 +1,6 @@
+step,acc_seen_mean,acc_seen_std,params_mean,params_std,forgetting_of_classes_learned_here_mean,forgetting_of_classes_learned_here_std
+0,0.9974,0.0017,740626,202,0.8197,0.1948
+1,0.8908,0.0255,777145,254,0.5658,0.2187
+2,0.6511,0.0692,813411,546,0.2860,0.1704
+3,0.5543,0.0974,849721,505,0.1445,0.0813
+4,0.5115,0.0705,886026,615,,0.0000

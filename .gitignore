@@ -5,4 +5,5 @@ Dockerfile
 img/*
 src/**/__pycache__/*
 src/graph.py
+data/*
 exec_mlp_att_wd_att.sh
