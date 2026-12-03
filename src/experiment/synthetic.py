@@ -13,6 +13,7 @@ def make_synthetic_benchmark(
     seed: int = 0,
     fixed_order=None,
     noise: float = 0.5,
+    first_half: bool = False,
 ):
     """fixed_order=None -> ordem aleatória (a partir de `seed`); lista -> essa ordem."""
     g = torch.Generator().manual_seed(seed)
@@ -29,5 +30,6 @@ def make_synthetic_benchmark(
         n_experiences=n_experiences,
         task_labels=False,
         fixed_class_order=fixed_order,
+        per_exp_classes={0: n_classes // 2} if first_half else None,
         seed=seed,
     )

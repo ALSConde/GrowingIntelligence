@@ -15,8 +15,9 @@ from avalanche.training.plugins import (
 )
 from avalanche.training.storage_policy import ClassBalancedBuffer
 
-MEMORY_FREE = {"naive", "ewc", "si", "lwf", "lwm", "joint"}
+MEMORY_FREE = {"naive", "ewc", "si", "lwf", "lwm", "joint", "fetril"}
 DER_FAMILY = {"der", "orth_der"}
+FETRIL_ARCHS = {"rcnn", "mlp"}
 WE_ARCHS = {"we", "we_att"}
 RES_ARCHS = {
     "rcnn",
@@ -65,7 +66,24 @@ def lr_decay_suffix(args) -> str:
     return ("_lrd" if args.lr_decay_on == "expansion" else "_lrs") + f"{d:g}"
 
 
+def fetril_suffix(args) -> str:
+    sfx = ""
+    if args.fetril_head != "svc":
+        sfx += "_" + args.fetril_head
+    if args.fetril_select == "rand":
+        sfx += "_rand"
+    elif args.fetril_k != 1:
+        sfx += f"_k{args.fetril_k}"
+    if args.fetril_sim != "cos":
+        sfx += "_" + args.fetril_sim
+    if getattr(args, "first_half", False):
+        sfx += "_fh"
+    return sfx
+
+
 def method_tag(args) -> str:
+    if args.strategy == "fetril":
+        return f"{args.arch}_fetril{fetril_suffix(args)}{recipe_suffix(args)}"
     if args.strategy in DER_FAMILY:
         orth_sfx = ""
         if args.strategy == "orth_der":
@@ -133,6 +151,7 @@ def make_benchmark(args, seed):
             shape=SMOKE_SHAPE[args.dataset],
             seed=seed,
             fixed_order=order,
+            first_half=getattr(args, "first_half", False),
         )
     elif args.dataset == "mnist":
         bm = SplitMNIST(
@@ -147,6 +166,7 @@ def make_benchmark(args, seed):
             n_experiences=n_exp,
             return_task_id=False,
             fixed_class_order=order,
+            first_exp_with_half_classes=getattr(args, "first_half", False),
             seed=seed,
             dataset_root="./data/cifar100",
         )
@@ -331,6 +351,23 @@ def build_plugins(args, model, device, n_classes):
                 storage_policy=ClassBalancedBuffer(
                     max_size=mem, adaptive_size=False, total_num_classes=n_classes
                 ),
+            )
+        )
+    elif s == "fetril":
+        from plugins.FeTrILPlugin import FeTrILPlugin
+
+        plugins.append(
+            FeTrILPlugin(
+                k=args.fetril_k,
+                select=args.fetril_select,
+                sim=args.fetril_sim,
+                head=args.fetril_head,
+                C=args.fetril_C,
+                max_iter=args.fetril_max_iter,
+                fc_epochs=args.fetril_fc_epochs,
+                fc_lr=args.fetril_fc_lr,
+                seed=getattr(args, "seed", 0) or 0,
+                verbose=not args.quiet,
             )
         )
     elif s == "agem":

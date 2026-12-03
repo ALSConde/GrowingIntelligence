@@ -10,6 +10,11 @@ Exemplos (a partir de src/):
     python run_experiment.py --arch cnn    --strategy er
     python run_experiment.py --strategy der --prune
     python run_experiment.py --strategy orth_der --prune
+    # FeTrIL (extrator congelado após a etapa 0 + pseudo-features por translação + LinearSVC)
+    python run_experiment.py --arch rcnn --strategy fetril
+    python run_experiment.py --arch rcnn --strategy fetril --fetril_head fc      # FeTrIL_fc
+    # protocolo do artigo do FeTrIL: 50 classes iniciais + 5 etapas de 10 (só CIFAR-100)
+    python run_experiment.py --arch rcnn --strategy fetril --first_half --n_exp 6
     # congelamento suave: a cada expansão a LR dos pesos já existentes é multiplicada por 0.98
     python run_experiment.py --arch rwe_att --strategy lwf --lr_decay 0.98
     # controle sem expansão: mesmo decaimento por etapa num modelo de largura fixa
@@ -33,10 +38,13 @@ import time
 import numpy as np
 import torch
 
-CODE_VERSION = "2026-12-01 mlp-prototipos+slots"  # gravada em cada resultado (config.code_version)
+CODE_VERSION = (
+    "2026-12-01 mlp-prototipos+slots"  # gravada em cada resultado (config.code_version)
+)
 
 from experiment.builders import (
     DER_FAMILY,
+    FETRIL_ARCHS,
     MEMORY_FREE,
     MLP_ARCHS,
     RES_ARCHS,
@@ -77,6 +85,8 @@ PRESETS = {
 
 
 def resolve_args(args, arch_given):
+    if args.first_half and args.n_exp is None:
+        args.n_exp = 6
     pre = PRESETS[args.dataset]
     for k, v in pre.items():
         if getattr(args, k) is None:
@@ -95,6 +105,35 @@ def resolve_args(args, arch_given):
             )
         if args.backbone == "mlp":
             raise SystemExit("--backbone mlp é do --dataset mnist")
+    if args.first_half:
+        if args.dataset != "cifar100":
+            raise SystemExit(
+                "--first_half só está implementado para --dataset cifar100"
+            )
+        if args.strategy in DER_FAMILY:
+            raise SystemExit(
+                "--first_half não vale para der/orth_der (o DERNet assume etapas de tamanho igual)"
+            )
+        if args.strategy == "joint":
+            raise SystemExit("--first_half não faz sentido com joint (uma única etapa)")
+    if args.strategy == "fetril":
+        if args.arch not in FETRIL_ARCHS:
+            raise SystemExit(
+                f"fetril usa extrator de largura fixa e sem atenção: --arch {sorted(FETRIL_ARCHS)} "
+                f"(recebido {args.arch}); a expansão não faz sentido com extrator congelado"
+            )
+        if args.lr_decay < 1.0:
+            raise SystemExit(
+                "--lr_decay não se aplica a fetril (o extrator é congelado)"
+            )
+        if args.emb_dim:
+            raise SystemExit(
+                "fetril usa as features do extrator direto (--emb_dim 0); a cabeça é a do FeTrIL"
+            )
+        if args.classifier == "ncm":
+            raise SystemExit(
+                "fetril tem cabeça própria; --classifier ncm não se aplica"
+            )
     if args.lr_decay < 1.0:
         if args.strategy in DER_FAMILY:
             raise SystemExit(
@@ -111,6 +150,7 @@ def resolve_args(args, arch_given):
     # ---- receita ---------------------------------------------------------------------------
     v2 = args.recipe == "v2"
     is_der = args.strategy in DER_FAMILY
+    is_fetril = args.strategy == "fetril"
     is_res = (not is_der) and args.arch in RES_ARCHS
     is_mlp = (not is_der) and args.arch in MLP_ARCHS
     att = (is_res or is_mlp) and args.arch.endswith("_att")
@@ -119,9 +159,15 @@ def resolve_args(args, arch_given):
         "weight_decay": 0.01 if v2 else 0.0,
         "label_smoothing": 0.0,
         # partes de arquitetura: só onde existem
-        "pool": "gap" if (v2 and (is_res or (is_der and args.backbone == "res"))) else "flatten",
-        "emb_dim": 128 if (v2 and (is_res or is_mlp)) else 0,
-        "classifier": "ncm" if (v2 and (is_res or is_mlp)) else "linear",
+        "pool": (
+            "gap"
+            if (v2 and (is_res or (is_der and args.backbone == "res")))
+            else "flatten"
+        ),
+        "emb_dim": 128 if (v2 and (is_res or is_mlp) and not is_fetril) else 0,
+        "classifier": (
+            "ncm" if (v2 and (is_res or is_mlp) and not is_fetril) else "linear"
+        ),
         "mem_mode": "slots" if (v2 and att) else "append",
         "mem_guard": "both" if (v2 and att and args.strategy != "joint") else "none",
     }
@@ -131,13 +177,21 @@ def resolve_args(args, arch_given):
     if args.num_workers is None:
         args.num_workers = 4 if (v2 and not args.smoke) else 0
     if args.pool == "gap" and not (is_res or (is_der and args.backbone == "res")):
-        raise SystemExit("--pool gap vale para as arquiteturas residuais (rcnn/rwe...) e DER res")
+        raise SystemExit(
+            "--pool gap vale para as arquiteturas residuais (rcnn/rwe...) e DER res"
+        )
     if args.emb_dim > 0 and not (is_res or is_mlp):
-        raise SystemExit("--emb_dim > 0 vale só para as arquiteturas rcnn/rwe (CNN) e mlp/mwe (MLP)")
+        raise SystemExit(
+            "--emb_dim > 0 vale só para as arquiteturas rcnn/rwe (CNN) e mlp/mwe (MLP)"
+        )
     if args.classifier == "ncm" and args.emb_dim <= 0:
-        raise SystemExit("--classifier ncm exige --emb_dim > 0 (os protótipos vivem no embedding)")
+        raise SystemExit(
+            "--classifier ncm exige --emb_dim > 0 (os protótipos vivem no embedding)"
+        )
     if args.mem_mode == "slots" and not att:
-        raise SystemExit("--mem_mode slots vale só para arquiteturas com atenção (*_att)")
+        raise SystemExit(
+            "--mem_mode slots vale só para arquiteturas com atenção (*_att)"
+        )
     if args.mem_guard != "none" and args.mem_mode != "slots":
         raise SystemExit("--mem_guard exige --mem_mode slots")
     if args.strategy in DER_FAMILY and arch_given:
@@ -203,6 +257,7 @@ def get_args(argv=None):
             "der",
             "orth_der",
             "joint",
+            "fetril",
         ],
     )
     p.add_argument("--seeds", type=int, nargs="+", default=list(range(1, 11)))
@@ -351,7 +406,9 @@ def get_args(argv=None):
         action="store_true",
         help="não agrega ao fim (usado pelos processos paralelos do run_matrix --parallel)",
     )
-    p.add_argument("--tag_suffix", default="", help="sufixo livre no nome da pasta de resultados")
+    p.add_argument(
+        "--tag_suffix", default="", help="sufixo livre no nome da pasta de resultados"
+    )
     p.add_argument("--lr_schedule", choices=["const", "cosine"], default=None)
     p.add_argument("--warmup_epochs", type=float, default=0.0)
     p.add_argument("--weight_decay", type=float, default=None, help="AdamW se > 0")
@@ -374,7 +431,9 @@ def get_args(argv=None):
         default=None,
         help="cabeça reportada como principal; as duas são sempre registradas quando há embedding",
     )
-    p.add_argument("--no_proto_sdc", action="store_true", help="sem compensação de deriva")
+    p.add_argument(
+        "--no_proto_sdc", action="store_true", help="sem compensação de deriva"
+    )
     p.add_argument("--proto_sigma", type=float, default=0.3)
     p.add_argument(
         "--mem_mode",
@@ -397,6 +456,46 @@ def get_args(argv=None):
     p.add_argument("--guard_energy", type=float, default=0.95)
     p.add_argument("--guard_beta", type=float, default=4.0)
     p.add_argument("--guard_max_rank", type=float, default=0.9)
+    # FeTrIL
+    p.add_argument(
+        "--fetril_k",
+        type=int,
+        default=1,
+        help="FeTrIL_k: as pseudo-features de cada classe antiga vêm da k-ésima classe nova mais "
+        "similar (k=1 no artigo)",
+    )
+    p.add_argument(
+        "--fetril_select",
+        choices=["sim", "rand"],
+        default="sim",
+        help="sim = FeTrIL_k; rand = FeTrIL_rand (features sorteadas de todas as classes novas)",
+    )
+    p.add_argument(
+        "--fetril_sim",
+        choices=["cos", "euclid"],
+        default="cos",
+        help="métrica entre centróides para escolher a classe nova: cos = artigo; "
+        "euclid = código oficial",
+    )
+    p.add_argument(
+        "--fetril_head",
+        choices=["svc", "sklearn", "fc"],
+        default="svc",
+        help="svc = LinearSVC (um-contra-todos, hinge^2) resolvido na GPU; sklearn = LinearSVC "
+        "original na CPU; fc = FeTrIL_fc (camada linear treinada com SGD)",
+    )
+    p.add_argument("--fetril_C", type=float, default=1.0)
+    p.add_argument(
+        "--fetril_max_iter", type=int, default=500, help="iterações do L-BFGS"
+    )
+    p.add_argument("--fetril_fc_epochs", type=int, default=50)
+    p.add_argument("--fetril_fc_lr", type=float, default=0.1)
+    p.add_argument(
+        "--first_half",
+        action="store_true",
+        help="a 1ª etapa tem metade das classes e o resto é dividido igualmente (protocolo do "
+        "artigo do FeTrIL: use --n_exp 6 no CIFAR-100). Não vale para der/orth_der nem MNIST",
+    )
     # DER / Orth-DER
     p.add_argument(
         "--backbone",
@@ -443,6 +542,7 @@ def set_seeds(seed):
 
 def run_seed(args, seed, device):
     set_seeds(seed)
+    args.seed = seed  # usado só por componentes com sorteio próprio (FeTrIL rand/fc)
     benchmark = make_benchmark(args, seed)
     n_classes = int(benchmark.n_classes)
     model = build_model(args, benchmark)
@@ -520,10 +620,24 @@ def run_seed(args, seed, device):
         "lr_decay_log": lr_decay_log,
         "der_loss_log": getattr(strategy, "loss_log", None),
         "proto_log": next(
-            (p.history for p in strategy.plugins if type(p).__name__ == "PrototypePlugin"), None
+            (
+                p.history
+                for p in strategy.plugins
+                if type(p).__name__ == "PrototypePlugin"
+            ),
+            None,
+        ),
+        "fetril_log": next(
+            (p.history for p in strategy.plugins if type(p).__name__ == "FeTrILPlugin"),
+            None,
         ),
         "mem_guard_log": next(
-            (p.history for p in strategy.plugins if type(p).__name__ == "MemoryGuardPlugin"), None
+            (
+                p.history
+                for p in strategy.plugins
+                if type(p).__name__ == "MemoryGuardPlugin"
+            ),
+            None,
         ),
         "summary": summary,
         "total_seconds": time.time() - t_start,
@@ -532,8 +646,17 @@ def run_seed(args, seed, device):
 
 # chaves que não mudam o resultado (ou que mudam só o fluxo de augmentation/ambiente)
 _IGNORE_CFG = {
-    "seed", "seeds", "out_dir", "quiet", "device", "num_workers", "no_resume",
-    "no_aggregate", "tag_suffix", "code_version", "eval_every",
+    "seed",
+    "seeds",
+    "out_dir",
+    "quiet",
+    "device",
+    "num_workers",
+    "no_resume",
+    "no_aggregate",
+    "tag_suffix",
+    "code_version",
+    "eval_every",
 }
 
 
@@ -579,7 +702,9 @@ def main(argv=None):
                     f"[run] seed {seed} já existe em {path}; pulando (use --no_resume para refazer)"
                 )
                 continue
-            shown = ", ".join(f"{k}: {a!r} -> {b!r}" for k, (a, b) in list(diff.items())[:8])
+            shown = ", ".join(
+                f"{k}: {a!r} -> {b!r}" for k, (a, b) in list(diff.items())[:8]
+            )
             print(
                 f"[run] AVISO: {path} foi gerado com outra configuração ({shown}); "
                 "refazendo a seed em vez de reaproveitar"
@@ -588,7 +713,9 @@ def main(argv=None):
             f"\n===== {args.dataset} | {tag} | seed {seed} | dispositivo {device} ====="
         )
         result = run_seed(args, seed, device)
-        tmp = path + f".tmp{os.getpid()}"  # escrita atômica: outro processo nunca lê JSON pela metade
+        tmp = (
+            path + f".tmp{os.getpid()}"
+        )  # escrita atômica: outro processo nunca lê JSON pela metade
         with open(tmp, "w") as f:
             json.dump(result, f)
         os.replace(tmp, path)

@@ -38,6 +38,12 @@ class ExemplarFreeAudit(SupervisedPlugin):
 
     def after_training_exp(self, strategy, *args, **kwargs):
         n = len(strategy.experience.dataset)
+        if self._seen == 0:
+            print(
+                f"[audit] exp {strategy.experience.current_experience}: no gradient steps "
+                f"(frozen extractor); {n} samples used only to extract features"
+            )
+            return
         print(
             f"[audit] exp {strategy.experience.current_experience}: "
             f"{self._seen} training samples seen ({strategy.train_epochs} epochs x {n}), "
